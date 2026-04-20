@@ -9,7 +9,17 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@codemirror/autocomplete": "^6.20.1",
+    "@codemirror/commands": "^6.10.3",
+    "@codemirror/lang-go": "^6.0.1",
+    "@codemirror/lang-markdown": "^6.5.0",
+    "@codemirror/language": "^6.12.3",
+    "@codemirror/lint": "^6.9.5",
+    "@codemirror/search": "^6.6.0",
+    "@codemirror/state": "^6.6.0",
+    "@codemirror/view": "^6.41.1",
     "@element-plus/icons-vue": "^2.3.2",
+    "@lezer/highlight": "^1.2.3",
     "axios": "^1.14.0",
     "echarts": "^6.0.0",
     "element-plus": "^2.13.6",

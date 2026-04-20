@@ -6,6 +6,7 @@ import 'highlight.js/styles/github.css'
 import 'katex/dist/katex.min.css'
 import type { AllowDropType, NodeDropType } from 'element-plus/es/components/tree/src/tree.type'
 
+import MarkdownCodeEditor from '../components/MarkdownCodeEditor.vue'
 import { createFolder, deleteFolder, getFolders, moveFolder, type FolderNode } from '../api/folder'
 import {
   createNote,
@@ -29,6 +30,7 @@ const backlinks = ref<Note[]>([])
 const allNotes = ref<Note[]>([])
 const selectedFolderId = ref<number | null>(null)
 const selectedNoteId = ref<number | null>(null)
+const editingFolderId = ref<number | null>(null)
 const loadingFolders = ref(false)
 const loadingNotes = ref(false)
 const loadingBacklinks = ref(false)
@@ -37,13 +39,26 @@ const deletingNote = ref(false)
 const searching = ref(false)
 const searchKeyword = ref('')
 const isSearchMode = ref(false)
-const noteTextareaRef = ref()
+const markdownEditorRef = ref<{
+  focus: () => void
+  getSelectionHead: () => number
+  setSelection: (position: number) => void
+  replaceRange: (from: number, to: number, text: string) => void
+  getValue: () => string
+  getScrollTop: () => number
+  getScrollHeight: () => number
+  getClientHeight: () => number
+  setScrollTop: (top: number) => void
+  getLineHeight: () => number
+  getCursorOverlayTop: () => number
+} | null>(null)
 const previewContainerRef = ref<HTMLDivElement | null>(null)
 const wikiSuggestions = ref<Note[]>([])
 const showWikiSuggestions = ref(false)
 const activeWikiQuery = ref('')
 const suppressWikiSuggestions = ref(false)
 const activeWikiIndex = ref(0)
+const wikiPanelTop = ref(12)
 const folderContextMenu = reactive({
   visible: false,
   x: 0,
@@ -52,7 +67,6 @@ const folderContextMenu = reactive({
   folderName: '',
 })
 const scrollSyncSource = ref<'editor' | 'preview' | null>(null)
-let textareaScrollCleanup: (() => void) | null = null
 
 const noteForm = reactive({
   title: '',
@@ -220,10 +234,15 @@ function selectNote(note: Note) {
   selectedNoteId.value = note.ID
   noteForm.title = note.Title
   noteForm.content = note.Content
+  editingFolderId.value = note.FolderID
   hideWikiSuggestions()
 }
 
 async function handleCreateFolder() {
+  await openCreateFolderPrompt(selectedFolderId.value)
+}
+
+async function openCreateFolderPrompt(parentId: number | null) {
   try {
     const { value } = await ElMessageBox.prompt('输入文件夹名称', '新建文件夹', {
       confirmButtonText: '创建',
@@ -234,7 +253,7 @@ async function handleCreateFolder() {
 
     await createFolder({
       name: value,
-      parent_id: selectedFolderId.value,
+      parent_id: parentId,
     })
 
     ElMessage.success('文件夹创建成功')
@@ -245,6 +264,17 @@ async function handleCreateFolder() {
     }
     ElMessage.error(error.response?.data?.error ?? '创建文件夹失败')
   }
+}
+
+async function handleCreateChildFolder() {
+  const folderId = folderContextMenu.folderId
+  if (!folderId) {
+    return
+  }
+
+  closeFolderContextMenu()
+  selectedFolderId.value = folderId
+  await openCreateFolderPrompt(folderId)
 }
 
 function allowFolderDrop(
@@ -301,6 +331,7 @@ async function handleFolderDrop(
 function handleCreateNote() {
   selectedNoteId.value = null
   backlinks.value = []
+  editingFolderId.value = selectedFolderId.value
   resetEditor()
 }
 
@@ -370,16 +401,17 @@ async function handleSaveNote() {
       await updateNote(selectedNoteId.value, {
         title: noteForm.title,
         content: noteForm.content,
-        folder_id: selectedFolderId.value,
+        folder_id: editingFolderId.value,
       })
       ElMessage.success('笔记更新成功')
     } else {
       const response = await createNote({
         title: noteForm.title,
         content: noteForm.content,
-        folder_id: selectedFolderId.value,
+        folder_id: editingFolderId.value,
       })
       selectedNoteId.value = response.data.note.ID
+      editingFolderId.value = response.data.note.FolderID
       ElMessage.success('笔记创建成功')
     }
 
@@ -431,6 +463,7 @@ function handleFolderNodeClick(data: FolderNode) {
 function resetEditor() {
   noteForm.title = ''
   noteForm.content = ''
+  editingFolderId.value = selectedFolderId.value
   hideWikiSuggestions()
 }
 
@@ -447,80 +480,21 @@ function findFolderById(tree: FolderNode[], id: number): FolderNode | null {
   return null
 }
 
-function getTextareaElement(): HTMLTextAreaElement | null {
-  return noteTextareaRef.value?.textarea ?? null
-}
-
-function getPreviewBlocks(): HTMLElement[] {
-  if (!previewContainerRef.value) {
-    return []
-  }
-
-  return Array.from(
-    previewContainerRef.value.querySelectorAll<HTMLElement>('[data-source-line]'),
-  ).sort(
-    (a, b) =>
-      Number(a.dataset.sourceLine ?? '0') - Number(b.dataset.sourceLine ?? '0'),
-  )
-}
-
-function getTextareaLineHeight(textarea: HTMLTextAreaElement): number {
-  const styles = window.getComputedStyle(textarea)
-  const parsed = Number.parseFloat(styles.lineHeight)
-  if (Number.isFinite(parsed)) {
-    return parsed
-  }
-
-  const fontSize = Number.parseFloat(styles.fontSize)
-  return Number.isFinite(fontSize) ? fontSize * 1.6 : 24
-}
-
 function syncPreviewToEditor() {
   if (scrollSyncSource.value === 'preview') {
     return
   }
 
-  const textarea = getTextareaElement()
+  const editor = markdownEditorRef.value
   const preview = previewContainerRef.value
-  const blocks = getPreviewBlocks()
-  if (!textarea || !preview || blocks.length === 0) {
+  if (!editor || !preview) {
     return
   }
 
-  const lineHeight = getTextareaLineHeight(textarea)
-  const currentLine = textarea.scrollTop / lineHeight
-
-  const ranges = blocks.map((block, index) => {
-    const startLine = Number(block.dataset.sourceLine ?? '0')
-    const nextBlock = blocks[index + 1]
-    const nextLine = nextBlock ? Number(nextBlock.dataset.sourceLine ?? startLine + 1) : startLine + 1
-    const startTop = block.offsetTop
-    const endTop = block.offsetTop + Math.max(block.offsetHeight, 1)
-
-    return {
-      startLine,
-      endLine: Math.max(nextLine, startLine + 1),
-      startTop,
-      endTop: Math.max(endTop, startTop + 1),
-    }
-  })
-
-  let activeRange = ranges[0]
-  for (const range of ranges) {
-    if (currentLine >= range.startLine && currentLine < range.endLine) {
-      activeRange = range
-      break
-    }
-    if (currentLine >= range.endLine) {
-      activeRange = range
-    }
-  }
-
-  const lineSpan = activeRange.endLine - activeRange.startLine
-  const topSpan = activeRange.endTop - activeRange.startTop
-  const progress = lineSpan > 0 ? (currentLine - activeRange.startLine) / lineSpan : 0
-  const clampedProgress = Math.max(0, Math.min(progress, 1))
-  const targetTop = activeRange.startTop + topSpan * clampedProgress
+  const editorMax = Math.max(editor.getScrollHeight() - editor.getClientHeight(), 0)
+  const previewMax = Math.max(preview.scrollHeight - preview.clientHeight, 0)
+  const progress = editorMax === 0 ? 0 : editor.getScrollTop() / editorMax
+  const targetTop = previewMax * Math.max(0, Math.min(progress, 1))
 
   scrollSyncSource.value = 'editor'
   preview.scrollTop = targetTop
@@ -536,68 +510,24 @@ function syncEditorToPreview() {
     return
   }
 
-  const textarea = getTextareaElement()
+  const editor = markdownEditorRef.value
   const preview = previewContainerRef.value
-  const blocks = getPreviewBlocks()
-  if (!textarea || !preview || blocks.length === 0) {
+  if (!editor || !preview) {
     return
   }
 
-  const previewTop = preview.scrollTop
-  const lineHeight = getTextareaLineHeight(textarea)
-
-  const ranges = blocks.map((block, index) => {
-    const startLine = Number(block.dataset.sourceLine ?? '0')
-    const nextBlock = blocks[index + 1]
-    const nextLine = nextBlock ? Number(nextBlock.dataset.sourceLine ?? startLine + 1) : startLine + 1
-    const startTop = block.offsetTop
-    const endTop = block.offsetTop + Math.max(block.offsetHeight, 1)
-
-    return {
-      startLine,
-      endLine: Math.max(nextLine, startLine + 1),
-      startTop,
-      endTop: Math.max(endTop, startTop + 1),
-    }
-  })
-
-  let activeRange = ranges[0]
-  for (const range of ranges) {
-    if (previewTop >= range.startTop && previewTop < range.endTop) {
-      activeRange = range
-      break
-    }
-    if (previewTop >= range.endTop) {
-      activeRange = range
-    }
-  }
-
-  const topSpan = activeRange.endTop - activeRange.startTop
-  const lineSpan = activeRange.endLine - activeRange.startLine
-  const progress = topSpan > 0 ? (previewTop - activeRange.startTop) / topSpan : 0
-  const clampedProgress = Math.max(0, Math.min(progress, 1))
-  const targetLine = activeRange.startLine + lineSpan * clampedProgress
+  const previewMax = Math.max(preview.scrollHeight - preview.clientHeight, 0)
+  const editorMax = Math.max(editor.getScrollHeight() - editor.getClientHeight(), 0)
+  const progress = previewMax === 0 ? 0 : preview.scrollTop / previewMax
+  const targetTop = editorMax * Math.max(0, Math.min(progress, 1))
 
   scrollSyncSource.value = 'preview'
-  textarea.scrollTop = targetLine * lineHeight
+  editor.setScrollTop(targetTop)
   window.setTimeout(() => {
     if (scrollSyncSource.value === 'preview') {
       scrollSyncSource.value = null
     }
   }, 0)
-}
-
-function bindTextareaScroll() {
-  textareaScrollCleanup?.()
-
-  const textarea = getTextareaElement()
-  if (!textarea) {
-    return
-  }
-
-  const onScroll = () => syncPreviewToEditor()
-  textarea.addEventListener('scroll', onScroll, { passive: true })
-  textareaScrollCleanup = () => textarea.removeEventListener('scroll', onScroll)
 }
 
 function updateWikiSuggestions() {
@@ -606,13 +536,13 @@ function updateWikiSuggestions() {
     return
   }
 
-  const textarea = getTextareaElement()
-  if (!textarea) {
+  const editor = markdownEditorRef.value
+  if (!editor) {
     hideWikiSuggestions()
     return
   }
 
-  const cursor = textarea.selectionStart ?? 0
+  const cursor = editor.getSelectionHead()
   const contentBeforeCursor = noteForm.content.slice(0, cursor)
   const match = contentBeforeCursor.match(/\[\[([^\[\]\n\r]*)$/)
 
@@ -637,6 +567,7 @@ function updateWikiSuggestions() {
   wikiSuggestions.value = candidates.slice(0, 6)
   showWikiSuggestions.value = wikiSuggestions.value.length > 0
   activeWikiIndex.value = 0
+  wikiPanelTop.value = editor.getCursorOverlayTop()
 }
 
 function hideWikiSuggestions() {
@@ -647,63 +578,67 @@ function hideWikiSuggestions() {
 }
 
 async function insertWikiLink(note: Note) {
-  const textarea = getTextareaElement()
-  if (!textarea) {
+  const editor = markdownEditorRef.value
+  if (!editor) {
     return
   }
 
-  const cursor = textarea.selectionStart ?? 0
-  const contentBeforeCursor = noteForm.content.slice(0, cursor)
+  const fullContent = editor.getValue()
+  const cursor = editor.getSelectionHead()
+  const contentBeforeCursor = fullContent.slice(0, cursor)
   const match = contentBeforeCursor.match(/\[\[([^\[\]\n\r]*)$/)
   if (!match) {
     return
   }
 
   const start = cursor - match[0].length
-  noteForm.content =
-    `${noteForm.content.slice(0, start)}[[${note.Title}]]${noteForm.content.slice(cursor)}`
+  const insertedText = `[[${note.Title}]]`
+  let replaceTo = cursor
+  const trailingText = fullContent.slice(cursor)
+  if (trailingText.startsWith(']]')) {
+    replaceTo += 2
+  } else if (trailingText.startsWith(']')) {
+    replaceTo += 1
+  }
 
   suppressWikiSuggestions.value = true
   hideWikiSuggestions()
 
+  editor.replaceRange(start, replaceTo, insertedText)
   await nextTick()
-  const nextCursor = start + note.Title.length + 4
-  textarea.focus()
-  textarea.setSelectionRange(nextCursor, nextCursor)
+  hideWikiSuggestions()
+  editor.focus()
+  editor.setSelection(start + insertedText.length)
+}
+
+function handleWikiKeyboardShortcut(event: KeyboardEvent) {
+  if (!showWikiSuggestions.value || event.key !== 'Escape') {
+    return
+  }
+
+  event.preventDefault()
+  event.stopPropagation()
+  handleWikiCommand('Escape')
 }
 
 function handleEditorKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     suppressWikiSuggestions.value = true
     hideWikiSuggestions()
-    return
-  }
-
-  if (!showWikiSuggestions.value || wikiSuggestions.value.length === 0) {
-    return
-  }
-
-  if (event.key === 'ArrowDown') {
-    event.preventDefault()
-    activeWikiIndex.value = (activeWikiIndex.value + 1) % wikiSuggestions.value.length
-    return
-  }
-
-  if (event.key === 'ArrowUp') {
-    event.preventDefault()
-    activeWikiIndex.value =
-      (activeWikiIndex.value - 1 + wikiSuggestions.value.length) % wikiSuggestions.value.length
-    return
-  }
-
-  if (event.key === 'Enter') {
-    event.preventDefault()
-    void insertWikiLink(wikiSuggestions.value[activeWikiIndex.value])
   }
 }
 
+function handleWikiCommand(_key: 'Escape') {
+  if (!showWikiSuggestions.value) {
+    return
+  }
+
+  suppressWikiSuggestions.value = true
+  hideWikiSuggestions()
+}
+
 function handleEditorKeyup(event: KeyboardEvent) {
-  if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(event.key)) {
+  if (event.key === 'Escape') {
     return
   }
   suppressWikiSuggestions.value = false
@@ -717,6 +652,7 @@ watch(selectedNoteId, (noteId) => {
 onMounted(async () => {
   document.addEventListener('click', closeFolderContextMenu)
   document.addEventListener('contextmenu', closeFolderContextMenu)
+  document.addEventListener('keydown', handleWikiKeyboardShortcut, true)
   await loadFolders()
   await loadAllNotes()
   if (route.query.noteId) {
@@ -724,7 +660,6 @@ onMounted(async () => {
   }
   await loadNotes()
   await nextTick()
-  bindTextareaScroll()
   syncPreviewToEditor()
 })
 
@@ -732,7 +667,6 @@ watch(
   () => noteForm.content,
   async () => {
     await nextTick()
-    bindTextareaScroll()
     syncPreviewToEditor()
   },
 )
@@ -740,7 +674,7 @@ watch(
 onBeforeUnmount(() => {
   document.removeEventListener('click', closeFolderContextMenu)
   document.removeEventListener('contextmenu', closeFolderContextMenu)
-  textareaScrollCleanup?.()
+  document.removeEventListener('keydown', handleWikiKeyboardShortcut, true)
 })
 </script>
 
@@ -862,19 +796,25 @@ onBeforeUnmount(() => {
 
           <el-form-item class="editor-body" label="Markdown 内容">
             <div class="editor-wrapper">
-              <el-input
-                ref="noteTextareaRef"
+              <div class="editor-surface">
+              <MarkdownCodeEditor
+                ref="markdownEditorRef"
                 v-model="noteForm.content"
-                type="textarea"
-                :rows="20"
-                resize="none"
+                :has-wiki-suggestions="showWikiSuggestions"
                 placeholder="在这里输入 Markdown 内容，例如：&#10;# 我的笔记&#10;[[另一篇笔记]]&#10;```go&#10;fmt.Println(&quot;hello&quot;)&#10;```&#10;$$E=mc^2$$"
-                @click="updateWikiSuggestions"
-                @keyup="handleEditorKeyup"
-                @keydown="handleEditorKeydown"
+                @editor-click="updateWikiSuggestions"
+                @editor-keyup="handleEditorKeyup"
+                @editor-keydown="handleEditorKeydown"
+                @editor-scroll="syncPreviewToEditor"
+                @wiki-command="handleWikiCommand"
               />
+              </div>
 
-              <div v-if="showWikiSuggestions" class="wiki-panel">
+              <div v-if="showWikiSuggestions" class="wiki-panel" :style="{ top: `${wikiPanelTop}px` }">
+                <div class="wiki-panel-header">
+                  <span>双链补全</span>
+                  <span>{{ wikiSuggestions.length }} 条</span>
+                </div>
                 <button
                   v-for="note in wikiSuggestions"
                   :key="note.ID"
@@ -888,6 +828,7 @@ onBeforeUnmount(() => {
                   <span>补全为 [[{{ note.Title }}]]</span>
                 </button>
               </div>
+              <div v-else class="editor-helper">输入 <code>[[</code> 可触发笔记双链补全</div>
             </div>
           </el-form-item>
         </el-form>
@@ -957,6 +898,9 @@ onBeforeUnmount(() => {
       @click.stop
     >
       <p class="context-title">{{ folderContextMenu.folderName }}</p>
+      <button class="context-action" type="button" @click="handleCreateChildFolder">
+        新建子文件夹
+      </button>
       <button class="context-action danger" type="button" @click="handleDeleteFolder">
         删除文件夹
       </button>
@@ -1177,25 +1121,54 @@ onBeforeUnmount(() => {
 }
 
 .editor-wrapper {
-  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   width: 100%;
   height: 100%;
+  min-height: 0;
+}
+
+.editor-surface {
+  height: min(58vh, 620px);
+  min-height: 360px;
+}
+
+.editor-helper {
+  color: #64748b;
+  font-size: 13px;
+}
+
+.editor-helper code {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
 }
 
 .wiki-panel {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 12px;
   z-index: 10;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  max-height: 220px;
+  overflow: auto;
   padding: 10px;
   border: 1px solid #bfdbfe;
   border-radius: 16px;
   background: rgba(255, 255, 255, 0.96);
   box-shadow: 0 16px 30px rgba(15, 23, 42, 0.12);
+}
+
+.wiki-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: #64748b;
 }
 
 .editor-panel :deep(.el-form),
@@ -1204,15 +1177,10 @@ onBeforeUnmount(() => {
   flex: 1;
 }
 
-.editor-panel :deep(.el-textarea),
-.editor-panel :deep(.el-textarea__inner) {
+.editor-panel :deep(.markdown-code-editor),
+.editor-panel :deep(.cm-editor),
+.editor-panel :deep(.cm-scroller) {
   height: 100%;
-}
-
-.editor-panel :deep(.el-textarea__inner) {
-  min-height: 100%;
-  font-family: Consolas, 'Courier New', monospace;
-  line-height: 1.7;
 }
 
 .preview-body {
@@ -1220,7 +1188,7 @@ onBeforeUnmount(() => {
 }
 
 .markdown-preview {
-  overflow: auto;
+  overflow: hidden;
 }
 
 .backlink-block {
@@ -1231,7 +1199,7 @@ onBeforeUnmount(() => {
   color: #334155;
   line-height: 1.8;
   word-break: break-word;
-  max-height: 480px;
+  height: min(58vh, 620px);
   overflow: auto;
   padding-right: 6px;
 }
@@ -1377,6 +1345,12 @@ onBeforeUnmount(() => {
 
   .panel {
     min-height: auto;
+  }
+
+  .editor-surface,
+  .markdown-body {
+    height: 420px;
+    min-height: 420px;
   }
 }
 </style>

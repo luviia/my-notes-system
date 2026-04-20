@@ -8,9 +8,9 @@ import (
 	"github.com/luviia/my-notes-backend/models"
 	"github.com/luviia/my-notes-backend/utils"
 	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
 )
 
-// Register 用户注册
 func Register(c *gin.Context) {
 	var input struct {
 		Username string `json:"username" binding:"required"`
@@ -27,9 +27,15 @@ func Register(c *gin.Context) {
 		return
 	}
 
+	if err := purgeSoftDeletedUserByUsername(input.Username); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "清理已删除账号失败"})
+		return
+	}
+
 	user := models.User{
 		Username: input.Username,
 		Password: string(hashedPassword),
+		Role:     "user",
 	}
 
 	if err := config.DB.Create(&user).Error; err != nil {
@@ -40,7 +46,6 @@ func Register(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "注册成功"})
 }
 
-// Login 用户登录
 func Login(c *gin.Context) {
 	var input struct {
 		Username string `json:"username" binding:"required"`
@@ -62,14 +67,32 @@ func Login(c *gin.Context) {
 		return
 	}
 
-	token, err := utils.GenerateToken(user.ID)
+	token, err := utils.GenerateToken(user.ID, user.Role)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成令牌失败"})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message": "登录成功",
-		"token":   token,
+		"message":  "登录成功",
+		"token":    token,
+		"role":     user.Role,
+		"username": user.Username,
 	})
+}
+
+func purgeSoftDeletedUserByUsername(username string) error {
+	var user models.User
+	if err := config.DB.Unscoped().Where("username = ?", username).First(&user).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil
+		}
+		return err
+	}
+
+	if user.DeletedAt.Valid {
+		return config.DB.Unscoped().Delete(&user).Error
+	}
+
+	return nil
 }

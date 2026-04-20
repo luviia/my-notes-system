@@ -32,4 +32,12 @@ func RegisterRoutes(r *gin.Engine) {
 
 		auth.GET("/graph", controllers.GetGraph)
 	}
+
+	admin := api.Group("/admin")
+	admin.Use(utils.AuthMiddleware(), utils.AdminMiddleware())
+	{
+		admin.GET("/users", controllers.GetAdminUsers)
+		admin.DELETE("/users/:id", controllers.DeleteUserByAdmin)
+		admin.PUT("/users/:id/password", controllers.ResetUserPasswordByAdmin)
+	}
 }

@@ -1,6 +1,6 @@
 import axios from 'axios'
 
-import { getToken, removeToken } from './token'
+import { clearSession, getToken } from './token'
 
 const request = axios.create({
   baseURL: '/api',
@@ -21,7 +21,7 @@ request.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      removeToken()
+      clearSession()
       if (window.location.pathname !== '/login') {
         window.location.href = '/login'
       }

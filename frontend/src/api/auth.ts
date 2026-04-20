@@ -8,6 +8,8 @@ export interface LoginPayload {
 export interface LoginResponse {
   message: string
   token: string
+  role: string
+  username: string
 }
 
 export function login(data: LoginPayload) {
