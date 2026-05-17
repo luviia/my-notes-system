@@ -71,6 +71,9 @@ func DeleteUserByAdmin(c *gin.Context) {
 	}
 
 	if err := config.DB.Transaction(func(tx *gorm.DB) error {
+		if err := deleteAssetsByUserID(c.Request.Context(), tx, user.ID); err != nil {
+			return err
+		}
 		if err := tx.Unscoped().Where("user_id = ?", user.ID).Delete(&models.NoteReference{}).Error; err != nil {
 			return err
 		}

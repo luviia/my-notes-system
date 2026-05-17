@@ -199,6 +199,19 @@ func DeleteFolder(c *gin.Context) {
 	}
 
 	if err := config.DB.Transaction(func(tx *gorm.DB) error {
+		var notes []models.Note
+		if err := tx.
+			Where("folder_id = ? AND user_id = ?", folder.ID, userID).
+			Find(&notes).Error; err != nil {
+			return err
+		}
+
+		for _, note := range notes {
+			if err := deleteAssetsByNoteID(c.Request.Context(), tx, userID, note.ID); err != nil {
+				return err
+			}
+		}
+
 		if err := tx.
 			Where("folder_id = ? AND user_id = ?", folder.ID, userID).
 			Delete(&models.Note{}).Error; err != nil {

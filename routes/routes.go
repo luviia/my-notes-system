@@ -11,6 +11,7 @@ func RegisterRoutes(r *gin.Engine) {
 	{
 		api.POST("/login", controllers.Login)
 		api.POST("/register", controllers.Register)
+		api.GET("/assets/:id/:token", controllers.GetAsset)
 	}
 
 	auth := api.Group("/")
@@ -31,6 +32,9 @@ func RegisterRoutes(r *gin.Engine) {
 		auth.DELETE("/folders/:id", controllers.DeleteFolder)
 
 		auth.GET("/graph", controllers.GetGraph)
+
+		auth.POST("/assets", controllers.UploadAsset)
+		auth.DELETE("/assets/:id", controllers.DeleteAsset)
 	}
 
 	admin := api.Group("/admin")

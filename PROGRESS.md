@@ -1,162 +1,95 @@
-# Progress
+# 项目进度说明
 
-## 2026-04-20 Update
+## 更新时间
+- 2026-04-21
 
-### Today Completed
+## 已完成功能
 
-#### Backend
-- Added admin role support to the user system.
-- Extended JWT payload to include user role information.
-- Added admin-only APIs:
+### 后端（Go）
+- 已完成用户注册、登录、JWT 鉴权流程。
+- 已完成管理员角色扩展，JWT 载荷包含角色信息。
+- 已完成管理员接口与权限保护：
   - `GET /api/admin/users`
   - `DELETE /api/admin/users/:id`
   - `PUT /api/admin/users/:id/password`
-- Added admin permission middleware and route protection.
-- Added default admin bootstrap on startup.
-- Fixed admin user deletion logic:
-  - delete user with hard delete instead of soft delete
-  - delete related notes, folders, and note references together
-- Fixed the issue where a deleted username could not be registered again.
+- 已完成默认管理员账号启动初始化。
+- 已完成用户、文件夹、笔记等核心数据的 CRUD 主流程。
+- 已完成 `[[标题]]` wiki-link 解析与关联关系存储。
+- 已完成反向链接（backlinks）查询与知识图谱数据接口。
+- 已修复删除用户时的级联清理问题（相关笔记、文件夹、引用关系）。
+- 已修复删除后用户名无法再次注册的问题。
 
-#### Frontend
-- Added admin login flow and role-based redirect.
-- Added admin user management page:
-  - view total user count
-  - view username, role, and created time
-  - delete user
-  - reset user password
-- Added folder right-click action for creating child folders.
-- Replaced the old textarea editor with `CodeMirror 6`.
-- Added better code editing experience in the editor:
-  - line numbers
-  - syntax highlighting
-  - bracket completion
-  - basic Go code block enhancement
-- Added text paste cleanup logic for copied article/question content.
-- Added fixed-height scroll containers for both editor and preview.
-- Reworked editor/preview synchronized scrolling to use proportional scroll mapping.
-- Fixed the bug where editing an existing note title could cause the note to leave its original folder.
-- Continued adjusting `[[...]]` wiki-link suggestion behavior and panel position.
-
-### Current Implemented Features
-
-#### Core System
-- User registration and login
-- JWT authentication
-- Admin login and admin user management
-- Note CRUD
-- Folder tree with nested folders
-- Search in workspace
-- Markdown preview with:
+### 前端（Vue + Vite）
+- 已完成登录与基础工作区页面主流程。
+- 已完成管理员登录分流与用户管理页面：
+  - 查看用户列表/总数
+  - 删除用户
+  - 重置用户密码
+- 已完成文件夹树及创建子文件夹交互（含右键操作）。
+- 已完成笔记编辑、预览、搜索、反向链接展示、图谱跳转等主流程。
+- 已完成编辑器从 `textarea` 升级为 `CodeMirror 6`。
+- 已完成编辑器增强能力：
+  - 行号
+  - 语法高亮
+  - 括号补全
+  - 基础代码块编辑体验优化
+- 已完成 Markdown 渲染能力接入：
   - `markdown-it`
   - `highlight.js`
   - `KaTeX`
-- Backlinks display
-- Knowledge graph page with ECharts
+- 已完成编辑区/预览区固定高度与独立滚动容器。
+- 已完成同步滚动的比例映射方案（当前可用）。
+- 已完成粘贴内容清洗逻辑（针对复制文章/题目文本的基础处理）。
 
-#### Knowledge Features
-- Parse wiki-links in `[[note title]]` format
-- Store note reference relationships
-- Display backlinks of the current note
-- Display graph nodes and edges for note relationships
-- Graph node click jump to workspace note
+## 当前可用程度
+- 主链路已可用：登录 -> 文件夹管理 -> 新建/编辑笔记 -> 预览 -> 搜索 -> 反向链接 -> 图谱查看。
+- 管理员链路已可用：管理员登录 -> 用户列表 -> 删除用户 -> 重置密码。
+- 知识网络链路已可用：wiki-link 解析 -> 引用关系入库 -> 反向链接与图谱展示 -> 点击图谱节点跳转。
 
-#### Editor Features
-- `CodeMirror 6` editor integration
-- Better code block editing experience than plain textarea
-- Basic fold markers for markdown structure
-- Paste cleanup for copied Chinese text/question content
-- Fixed-height editor and preview areas with their own scrollbars
+## 未完成与待优化项
+- `[[...]]` 自动补全交互仍需稳定性优化（键盘确认、面板定位、点击补全细节）。
+- 长文档场景下编辑器与预览区同步滚动精度仍需继续优化。
+- 粘贴文本的段落识别与格式规范化仍有提升空间。
+- 仍缺少完整 README（部署、启动、默认管理员、功能说明等）。
+- 测试记录、截图和阶段性材料仍需整理。
 
-### Current State
-- The main product flow is available: login, create folder, create note, edit note, preview note, backlinks, search, and graph view.
-- Admin account can log in and manage users.
-- The graph page is already connected with note navigation.
-- The editor has been upgraded to `CodeMirror`, but editor interaction details still need polish.
-- Sync scroll now has a usable structure, but the scrolling experience still needs tuning.
-- The `[[...]]` suggestion panel is partially available, but the interaction is not stable enough yet.
+## 里程碑状态
 
-### Known Problems To Continue Next Time
-- `[[...]]` completion still has usability issues:
-  - keyboard confirm behavior has been removed
-  - click-to-complete still needs verification and polish
-  - panel position near current line still needs adjustment
-- Synchronized scrolling between editor and preview is still not accurate enough for long documents.
-- Paste formatting for copied web/article text still needs further optimization.
-- Long-document editing experience still needs more UI and interaction tuning.
+### 阶段 1：核心功能
+- [x] 用户注册与登录
+- [x] JWT 鉴权
+- [x] 笔记 CRUD
+- [x] 文件夹树管理
+- [x] Markdown 预览
+- [x] 代码高亮
+- [x] 数学公式渲染
+- [x] 搜索
 
-## Overall Plan
+### 阶段 2：知识网络
+- [x] wiki-link 解析
+- [x] 反向链接
+- [x] 图谱 API
+- [x] 图谱页面
+- [x] 图谱点击跳转笔记
+- [ ] `[[...]]` 自动补全交互稳定化
 
-### Phase 1: Core Functions
-- [x] User registration and login
-- [x] JWT authentication
-- [x] Note CRUD
-- [x] Folder tree management
-- [x] Markdown preview
-- [x] Code highlighting
-- [x] Math formula rendering
-- [x] Search
+### 阶段 3：编辑体验
+- [x] `CodeMirror` 替换 `textarea`
+- [x] 编辑区/预览区固定滚动区域
+- [ ] 同步滚动精度优化
+- [ ] 粘贴文本格式优化
+- [ ] 长文档编辑体验继续打磨
 
-### Phase 2: Knowledge Network Features
-- [x] Wiki-link parsing
-- [x] Backlinks
-- [x] Knowledge graph API
-- [x] Knowledge graph page
-- [x] Graph click jump to note
-- [ ] Stable and polished `[[...]]` autocomplete interaction
+### 阶段 4：管理与收尾
+- [x] 管理员登录
+- [x] 管理员用户列表
+- [x] 管理员删除用户
+- [x] 管理员重置密码
+- [ ] README 与部署说明补全
+- [ ] 环境变量与敏感配置清理
+- [ ] 测试材料与答辩材料整理
 
-### Phase 3: Editor Experience
-- [x] Replace textarea with `CodeMirror`
-- [x] Add fixed editor/preview scroll areas
-- [ ] Improve synchronized scrolling accuracy
-- [ ] Improve copied text formatting and paragraph recognition
-- [ ] Continue polishing long-document editing experience
-
-### Phase 4: Management and Completion
-- [x] Admin login
-- [x] Admin user list
-- [x] Admin delete user
-- [x] Admin reset password
-- [ ] Add README deployment and usage documentation
-- [ ] Clean up environment variables and sensitive configuration
-- [ ] Prepare testing records and screenshots for midterm / thesis
-
-## Next Recommended Tasks
-
-1. Finish and verify `[[...]]` autocomplete:
-   - keep click-to-complete stable
-   - place the suggestion panel near the current line without blocking content
-2. Continue improving synchronized scrolling for long notes.
-3. Improve pasted text normalization so copied reading materials render with proper paragraph spacing.
-4. Add README documentation for deployment, startup, default admin account, and main features.
-5. Organize testing materials and screenshots for the midterm report and later thesis writing.
-
-## Notes
-
-### Default Admin Account
-- Default username: `admin`
-- Default password: `admin123`
-- Can be overridden with:
-  - `ADMIN_USERNAME`
-  - `ADMIN_PASSWORD`
-
-### Restart Commands
-- If backend code changes, restart backend with:
-
-```powershell
-go run main.go
-```
-
-- Frontend dev server command:
-
-```powershell
-cd frontend
-npm run dev
-```
-
-- Frontend production build check:
-
-```powershell
-cd frontend
-npm run build
-```
+## 备注
+- 默认管理员账号：`admin`
+- 默认管理员密码：`admin123`
+- 可通过环境变量覆盖：`ADMIN_USERNAME`、`ADMIN_PASSWORD`

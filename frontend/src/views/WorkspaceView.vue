@@ -2,11 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import mermaid from 'mermaid'
 import 'highlight.js/styles/github.css'
 import 'katex/dist/katex.min.css'
 import type { AllowDropType, NodeDropType } from 'element-plus/es/components/tree/src/tree.type'
 
 import MarkdownCodeEditor from '../components/MarkdownCodeEditor.vue'
+import { uploadAsset, type Asset } from '../api/asset'
 import { createFolder, deleteFolder, getFolders, moveFolder, type FolderNode } from '../api/folder'
 import {
   createNote,
@@ -18,7 +20,7 @@ import {
   type Note,
 } from '../api/note'
 import { useAuthStore } from '../stores/auth'
-import { renderMarkdown } from '../utils/markdown'
+import { highlightMarkdownHtml, renderMarkdown } from '../utils/markdown'
 
 const route = useRoute()
 const router = useRouter()
@@ -36,8 +38,12 @@ const loadingNotes = ref(false)
 const loadingBacklinks = ref(false)
 const savingNote = ref(false)
 const deletingNote = ref(false)
+const uploadingAsset = ref(false)
 const searching = ref(false)
+const backlinkDialogVisible = ref(false)
 const searchKeyword = ref('')
+const activeHighlightKeyword = ref('')
+const highlightInputSnapshot = ref('')
 const isSearchMode = ref(false)
 const markdownEditorRef = ref<{
   focus: () => void
@@ -53,6 +59,7 @@ const markdownEditorRef = ref<{
   getCursorOverlayTop: () => number
 } | null>(null)
 const previewContainerRef = ref<HTMLDivElement | null>(null)
+const assetInputRef = ref<HTMLInputElement | null>(null)
 const wikiSuggestions = ref<Note[]>([])
 const showWikiSuggestions = ref(false)
 const activeWikiQuery = ref('')
@@ -67,6 +74,13 @@ const folderContextMenu = reactive({
   folderName: '',
 })
 const scrollSyncSource = ref<'editor' | 'preview' | null>(null)
+let mermaidRenderVersion = 0
+
+mermaid.initialize({
+  startOnLoad: false,
+  securityLevel: 'strict',
+  theme: 'default',
+})
 
 const noteForm = reactive({
   title: '',
@@ -98,7 +112,9 @@ const currentNote = computed(() => {
   return notes.value.find((note) => note.ID === selectedNoteId.value) ?? null
 })
 
-const renderedMarkdown = computed(() => renderMarkdown(noteForm.content))
+const renderedMarkdown = computed(() =>
+  highlightMarkdownHtml(renderMarkdown(noteForm.content), activeHighlightKeyword.value),
+)
 
 function handleLogout() {
   authStore.logout()
@@ -107,6 +123,16 @@ function handleLogout() {
 
 function handleOpenGraph() {
   router.push('/graph')
+}
+
+async function handleOpenBacklinks() {
+  if (!selectedNoteId.value) {
+    ElMessage.warning('请先选择一篇笔记')
+    return
+  }
+
+  backlinkDialogVisible.value = true
+  await loadBacklinks(selectedNoteId.value)
 }
 
 async function loadFolders() {
@@ -199,6 +225,8 @@ async function handleSearch() {
     const response = await searchNotes(keyword)
     isSearchMode.value = true
     notes.value = response.data.notes
+    activeHighlightKeyword.value = keyword
+    highlightInputSnapshot.value = searchKeyword.value
 
     if (notes.value.length === 0) {
       selectedNoteId.value = null
@@ -218,6 +246,8 @@ async function handleSearch() {
 
 async function handleClearSearch() {
   searchKeyword.value = ''
+  activeHighlightKeyword.value = ''
+  highlightInputSnapshot.value = ''
   isSearchMode.value = false
   await loadNotes(selectedFolderId.value)
 }
@@ -236,6 +266,15 @@ function selectNote(note: Note) {
   noteForm.content = note.Content
   editingFolderId.value = note.FolderID
   hideWikiSuggestions()
+}
+
+async function jumpToBacklinkNote(note: Note) {
+  backlinkDialogVisible.value = false
+  isSearchMode.value = false
+  selectedFolderId.value = note.FolderID
+  selectedNoteId.value = note.ID
+  selectNote(note)
+  await loadNotes(note.FolderID)
 }
 
 async function handleCreateFolder() {
@@ -333,6 +372,120 @@ function handleCreateNote() {
   backlinks.value = []
   editingFolderId.value = selectedFolderId.value
   resetEditor()
+}
+
+function handleUploadAssetClick() {
+  assetInputRef.value?.click()
+}
+
+async function handleInsertLink() {
+  try {
+    const textResult = await ElMessageBox.prompt('输入链接显示文字', '插入超链接', {
+      confirmButtonText: '下一步',
+      cancelButtonText: '取消',
+      inputValue: '链接文字',
+      inputPattern: /\S+/,
+      inputErrorMessage: '链接文字不能为空',
+    })
+
+    const urlResult = await ElMessageBox.prompt('输入网页地址，例如 https://example.com', '插入超链接', {
+      confirmButtonText: '插入',
+      cancelButtonText: '取消',
+      inputPattern: /\S+/,
+      inputErrorMessage: '网页地址不能为空',
+    })
+
+    const linkText = escapeMarkdownLinkText(textResult.value.trim())
+    const linkUrl = escapeMarkdownLinkUrl(normalizeHyperlinkUrl(urlResult.value.trim()))
+    insertMarkdownSnippet(`[${linkText}](${linkUrl})`)
+    ElMessage.success('超链接已插入')
+  } catch (error: any) {
+    if (error === 'cancel' || error === 'close') {
+      return
+    }
+    ElMessage.error('插入超链接失败')
+  }
+}
+
+async function handleAssetFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) {
+    return
+  }
+
+  uploadingAsset.value = true
+  try {
+    const response = await uploadAsset(file, selectedNoteId.value)
+    insertMarkdownSnippet(buildAssetSnippet(response.data.asset))
+    ElMessage.success('资源上传成功，已插入笔记')
+  } catch (error: any) {
+    ElMessage.error(error.response?.data?.error ?? '资源上传失败')
+  } finally {
+    uploadingAsset.value = false
+  }
+}
+
+function buildAssetSnippet(asset: Asset) {
+  const contentType = asset.content_type.toLowerCase()
+  const escapedUrl = escapeMarkdownLinkUrl(asset.url)
+  const escapedName = escapeMarkdownLinkText(asset.file_name)
+
+  if (contentType.startsWith('image/')) {
+    return `![${escapedName}](${escapedUrl})`
+  }
+
+  if (contentType.startsWith('audio/')) {
+    return `<audio controls src="${escapeHtmlAttribute(asset.url)}"></audio>`
+  }
+
+  if (contentType.startsWith('video/')) {
+    return `<video controls src="${escapeHtmlAttribute(asset.url)}"></video>`
+  }
+
+  return `[文件：${escapedName}](${escapedUrl})`
+}
+
+function insertMarkdownSnippet(snippet: string) {
+  const editor = markdownEditorRef.value
+  const currentContent = editor?.getValue() ?? noteForm.content
+  const cursor = editor?.getSelectionHead() ?? currentContent.length
+  const needsLeadingBreak = cursor > 0 && currentContent[cursor - 1] !== '\n'
+  const needsTrailingBreak = currentContent[cursor] !== '\n'
+  const text = `${needsLeadingBreak ? '\n' : ''}${snippet}${needsTrailingBreak ? '\n' : ''}`
+
+  if (editor) {
+    editor.replaceRange(cursor, cursor, text)
+    editor.focus()
+    return
+  }
+
+  noteForm.content = `${currentContent.slice(0, cursor)}${text}${currentContent.slice(cursor)}`
+}
+
+function normalizeHyperlinkUrl(url: string) {
+  if (/^(https?:\/\/|mailto:|\/|#)/i.test(url)) {
+    return url
+  }
+
+  return `https://${url}`
+}
+
+function escapeMarkdownLinkText(text: string) {
+  return text.replace(/([\\[\]])/g, '\\$1')
+}
+
+function escapeMarkdownLinkUrl(url: string) {
+  return url.replace(/\s/g, '%20').replace(/\)/g, '%29')
+}
+
+function escapeHtmlAttribute(value: string) {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
 }
 
 function closeFolderContextMenu() {
@@ -478,6 +631,27 @@ function findFolderById(tree: FolderNode[], id: number): FolderNode | null {
     }
   }
   return null
+}
+
+async function renderMermaidDiagrams() {
+  const preview = previewContainerRef.value
+  if (!preview) {
+    return
+  }
+
+  const nodes = Array.from(preview.querySelectorAll<HTMLElement>('.markdown-mermaid'))
+  if (nodes.length === 0) {
+    return
+  }
+
+  const currentVersion = (mermaidRenderVersion += 1)
+  try {
+    await mermaid.run({ nodes })
+  } catch (error) {
+    if (currentVersion === mermaidRenderVersion) {
+      console.warn('Mermaid 图表渲染失败', error)
+    }
+  }
 }
 
 function syncPreviewToEditor() {
@@ -649,6 +823,17 @@ watch(selectedNoteId, (noteId) => {
   void loadBacklinks(noteId)
 })
 
+watch(searchKeyword, (value) => {
+  if (!activeHighlightKeyword.value) {
+    return
+  }
+
+  if (value !== highlightInputSnapshot.value) {
+    activeHighlightKeyword.value = ''
+    highlightInputSnapshot.value = ''
+  }
+})
+
 onMounted(async () => {
   document.addEventListener('click', closeFolderContextMenu)
   document.addEventListener('contextmenu', closeFolderContextMenu)
@@ -660,6 +845,7 @@ onMounted(async () => {
   }
   await loadNotes()
   await nextTick()
+  await renderMermaidDiagrams()
   syncPreviewToEditor()
 })
 
@@ -667,6 +853,7 @@ watch(
   () => noteForm.content,
   async () => {
     await nextTick()
+    await renderMermaidDiagrams()
     syncPreviewToEditor()
   },
 )
@@ -785,9 +972,19 @@ onBeforeUnmount(() => {
             <el-button :disabled="!selectedNoteId" :loading="deletingNote" @click="handleDeleteNote">
               删除
             </el-button>
+            <el-button :loading="uploadingAsset" @click="handleUploadAssetClick">上传资源</el-button>
+            <el-button @click="handleInsertLink">插入链接</el-button>
             <el-button type="primary" :loading="savingNote" @click="handleSaveNote">保存</el-button>
           </div>
         </div>
+
+        <input
+          ref="assetInputRef"
+          class="hidden-file-input"
+          type="file"
+          accept="image/*,audio/*,video/*,.pdf,.txt,.md,.csv,.json,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.rar,.7z,.gz"
+          @change="handleAssetFileChange"
+        />
 
         <el-form class="editor-content" label-position="top">
           <el-form-item label="笔记标题">
@@ -838,9 +1035,14 @@ onBeforeUnmount(() => {
         <div class="panel-header">
           <div>
             <h2>预览与关系</h2>
-            <p>右侧已经接入 Markdown 实时预览和回链展示。</p>
+            <p>右侧已经接入 Markdown 实时预览。</p>
           </div>
-          <el-button type="success" plain @click="handleOpenGraph">查看图谱</el-button>
+          <div class="relation-actions">
+            <el-button type="success" plain @click="handleOpenGraph">查看图谱</el-button>
+            <el-button plain :disabled="!selectedNoteId" @click="handleOpenBacklinks">
+              查看回链
+            </el-button>
+          </div>
         </div>
 
         <div class="panel-body preview-body">
@@ -863,33 +1065,34 @@ onBeforeUnmount(() => {
             />
             <p v-else>暂无内容，开始输入 Markdown 后会在这里实时渲染。</p>
           </section>
-
-          <section class="placeholder-block backlink-block">
-            <h3>回链</h3>
-            <el-skeleton :loading="loadingBacklinks" animated>
-              <template #template>
-                <el-skeleton-item variant="text" style="width: 100%" />
-                <el-skeleton-item variant="text" style="width: 80%" />
-              </template>
-              <p v-if="!selectedNoteId">选择一篇笔记后查看谁引用了它。</p>
-              <el-empty v-else-if="backlinks.length === 0" description="当前笔记暂无回链" />
-              <div v-else class="backlink-list">
-                <button
-                  v-for="note in backlinks"
-                  :key="note.ID"
-                  class="backlink-item"
-                  type="button"
-                  @click="selectNote(note)"
-                >
-                  <strong>{{ note.Title }}</strong>
-                  <span>点击跳转到这篇引用笔记</span>
-                </button>
-              </div>
-            </el-skeleton>
-          </section>
         </div>
       </aside>
     </section>
+
+    <el-dialog v-model="backlinkDialogVisible" title="当前笔记回链" width="520px">
+      <el-skeleton :loading="loadingBacklinks" animated>
+        <template #template>
+          <el-skeleton-item variant="text" style="width: 100%" />
+          <el-skeleton-item variant="text" style="width: 82%" />
+          <el-skeleton-item variant="text" style="width: 64%" />
+        </template>
+
+        <p v-if="!selectedNoteId" class="dialog-note">选择一篇笔记后查看谁引用了它。</p>
+        <el-empty v-else-if="backlinks.length === 0" description="当前笔记暂无回链" />
+        <div v-else class="backlink-list dialog-backlink-list">
+          <button
+            v-for="note in backlinks"
+            :key="note.ID"
+            class="backlink-item"
+            type="button"
+            @click="jumpToBacklinkNote(note)"
+          >
+            <strong>{{ note.Title }}</strong>
+            <span>点击跳转到这篇引用笔记</span>
+          </button>
+        </div>
+      </el-skeleton>
+    </el-dialog>
 
     <div
       v-if="folderContextMenu.visible"
@@ -911,7 +1114,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .workspace-page {
   min-height: 100vh;
-  padding: 24px;
+  padding: 16px 12px;
   background:
     radial-gradient(circle at top, rgba(59, 130, 246, 0.12), transparent 35%),
     linear-gradient(180deg, #f8fafc 0%, #eef2ff 100%);
@@ -923,8 +1126,7 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  margin: 0 auto 20px;
-  max-width: 1600px;
+  margin: 0 0 16px;
 }
 
 .eyebrow {
@@ -951,17 +1153,17 @@ onBeforeUnmount(() => {
 }
 
 .workspace-grid {
-  max-width: 1600px;
-  margin: 0 auto;
+  width: 100%;
+  margin: 0;
   display: grid;
-  grid-template-columns: 300px minmax(420px, 1fr) 340px;
-  gap: 20px;
+  grid-template-columns: minmax(240px, 280px) minmax(420px, 1fr) minmax(420px, 1fr);
+  gap: 14px;
   align-items: start;
 }
 
 .panel {
   min-height: calc(100vh - 140px);
-  padding: 20px;
+  padding: 18px;
   border-radius: 24px;
   background: rgba(255, 255, 255, 0.88);
   box-shadow: 0 20px 45px rgba(15, 23, 42, 0.08);
@@ -995,6 +1197,17 @@ onBeforeUnmount(() => {
   gap: 10px;
   flex-wrap: wrap;
   justify-content: flex-end;
+}
+
+.relation-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.hidden-file-input {
+  display: none;
 }
 
 .side-panel .panel-header {
@@ -1191,17 +1404,60 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.backlink-block {
-  overflow: auto;
-}
-
 .markdown-body {
   color: #334155;
   line-height: 1.8;
   word-break: break-word;
-  height: min(58vh, 620px);
+  height: calc(100vh - 360px);
+  min-height: 560px;
   overflow: auto;
-  padding-right: 6px;
+  padding-right: 8px;
+}
+
+.dialog-backlink-list {
+  max-height: 420px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.dialog-note {
+  margin: 0;
+  color: #475569;
+}
+
+.markdown-body :deep(img) {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 12px auto;
+  border-radius: 10px;
+}
+
+.markdown-body :deep(audio) {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
+}
+
+.markdown-body :deep(video) {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  max-height: 520px;
+  margin: 12px auto;
+  border-radius: 10px;
+  background: #0f172a;
+}
+
+.markdown-body :deep(a) {
+  color: #2563eb;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  font-weight: 600;
+}
+
+.markdown-body :deep(a:hover) {
+  color: #1d4ed8;
 }
 
 .markdown-body :deep(h1),
@@ -1233,6 +1489,29 @@ onBeforeUnmount(() => {
 
 .markdown-body :deep(pre code) {
   color: #f8fafc;
+}
+
+.markdown-body :deep(.search-highlight) {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #fde68a;
+  color: #713f12;
+  box-shadow: inset 0 -1px 0 rgba(180, 83, 9, 0.35);
+}
+
+.markdown-body :deep(.markdown-mermaid) {
+  display: flex;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 14px;
+  background: #ffffff;
+}
+
+.markdown-body :deep(.markdown-mermaid svg) {
+  max-width: 100%;
+  height: auto;
 }
 
 .markdown-body :deep(.hljs-string),
@@ -1311,12 +1590,16 @@ onBeforeUnmount(() => {
 
 @media (max-width: 1280px) {
   .workspace-grid {
-    grid-template-columns: 280px 1fr;
+    grid-template-columns: minmax(240px, 280px) minmax(0, 1fr);
   }
 
   .preview-panel {
     grid-column: 1 / -1;
     min-height: auto;
+  }
+
+  .markdown-body {
+    height: 620px;
   }
 }
 

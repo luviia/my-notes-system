@@ -23,7 +23,7 @@ func InitDB() {
 		log.Fatal("数据库连接失败：", err)
 	}
 
-	if err := db.AutoMigrate(&models.User{}, &models.Folder{}, &models.Note{}, &models.NoteReference{}); err != nil {
+	if err := db.AutoMigrate(&models.User{}, &models.Folder{}, &models.Note{}, &models.NoteReference{}, &models.Asset{}); err != nil {
 		log.Fatal("数据库迁移失败：", err)
 	}
 

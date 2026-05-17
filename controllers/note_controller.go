@@ -21,8 +21,8 @@ type GraphNode struct {
 }
 
 type GraphEdge struct {
-	Source uint  `json:"source"`
-	Target *uint `json:"target"`
+	Source uint   `json:"source"`
+	Target *uint  `json:"target"`
 	Label  string `json:"label"`
 }
 
@@ -289,7 +289,15 @@ func DeleteNote(c *gin.Context) {
 		return
 	}
 
-	if err := config.DB.Delete(&note).Error; err != nil {
+	if err := config.DB.Transaction(func(tx *gorm.DB) error {
+		if err := deleteAssetsByNoteID(c.Request.Context(), tx, userID, note.ID); err != nil {
+			return err
+		}
+		if err := tx.Delete(&note).Error; err != nil {
+			return err
+		}
+		return nil
+	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "删除笔记失败"})
 		return
 	}
